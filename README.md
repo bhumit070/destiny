@@ -50,6 +50,7 @@ destiny [flags] [PATH_TO_DIRECTORY]
 - Only regular files directly inside the directory. Sub-directories, symlinks, hidden files (dotfiles such as `.env` or `.DS_Store`) and well-known project files (`package.json`, `go.mod`, `README.md`, ...) are left where they are.
 - Files without an extension go to `others/`.
 - Existing files are never overwritten: if the destination name is taken, the file gets a numbered suffix (`photo_1.png`, `photo_2.png`, ...).
+- Before asking for confirmation, destiny lists every file it will move. Only those files are moved: files added while the question is open are left alone, and listed files that were deleted or replaced in the meantime are skipped and reported. With `-y` the list is not shown.
 - If a file can't be moved, destiny reports it, carries on with the rest, and exits with status 1.
 
 ### Arguments
@@ -59,6 +60,7 @@ destiny [flags] [PATH_TO_DIRECTORY]
 | -y   | Don't ask for confirmation before proceeding (it is still asked when the directory is your home directory) |
 | -q   | Don't show how many files were moved                                                                |
 | -nfg | Don't use folder groups, e.g. put PNGs in `png/` instead of `photos/png/`                            |
+| -n, -dry-run | Show which files would be moved where, without changing anything |
 | -v   | Print the version                                                                                   |
 | -u, -update | Update destiny to the latest release. The download is checked against the release's SHA-256 checksums before it replaces the installed binary |
 

@@ -28,6 +28,10 @@ func TestParseArgs(t *testing.T) {
 		{"update", []string{"-update"}, options{update: true}},
 		{"update short", []string{"-u"}, options{update: true}},
 		{"update combined", []string{"-yu"}, options{yes: true, update: true}},
+		{"dry run", []string{"-dry-run", "dir"}, options{dryRun: true, directory: "dir", directoryWasSet: true}},
+		{"dry run short", []string{"-n"}, options{dryRun: true}},
+		{"dry run combined", []string{"-nq"}, options{dryRun: true, quiet: true}},
+		{"nfg is not -n -f -g", []string{"-nfg"}, options{noFolderGroups: true}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -58,24 +62,30 @@ func TestConfirm(t *testing.T) {
 	dir := t.TempDir()
 	tests := []struct {
 		input string
-		yes   bool
 		want  bool
 	}{
-		{"", false, false},   // EOF
-		{"\n", false, false}, // just Enter -> default No
-		{"n\n", false, false},
-		{"y\n", false, true},
-		{"YES\n", false, true},
-		{"", true, true}, // -y skips the question
+		{"", false},   // EOF
+		{"\n", false}, // just Enter -> default No
+		{"n\n", false},
+		{"y\n", true},
+		{"YES\n", true},
 	}
 	for _, tt := range tests {
-		if got := confirm(dir, tt.yes, strings.NewReader(tt.input), io.Discard); got != tt.want {
-			t.Errorf("confirm(input=%q, yes=%v) = %v, want %v", tt.input, tt.yes, got, tt.want)
+		if got := confirm(dir, strings.NewReader(tt.input), io.Discard); got != tt.want {
+			t.Errorf("confirm(input=%q) = %v, want %v", tt.input, got, tt.want)
 		}
 	}
+}
 
-	home, err := os.UserHomeDir()
-	if err == nil && confirm(home, true, strings.NewReader("\n"), io.Discard) {
+func TestNeedsConfirmation(t *testing.T) {
+	dir := t.TempDir()
+	if !needsConfirmation(dir, false) {
+		t.Error("without -y the user must be asked")
+	}
+	if needsConfirmation(dir, true) {
+		t.Error("-y should skip the question")
+	}
+	if home, err := os.UserHomeDir(); err == nil && !needsConfirmation(home, true) {
 		t.Error("-y must not skip the question for the home directory")
 	}
 }
@@ -269,4 +279,125 @@ func TestAlterDirectoryReportsErrorsAndContinues(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "a.txt")); err != nil {
 		t.Errorf("a.txt should have stayed in place: %v", err)
 	}
+}
+
+func TestPlanMovesChangesNothing(t *testing.T) {
+	dir := t.TempDir()
+	touch(t, filepath.Join(dir, "a.png"))
+	touch(t, filepath.Join(dir, "png", "a.png"))
+	touch(t, filepath.Join(dir, "notes"))
+
+	before := listTree(t, dir)
+	list, err := findFilesInDirectory(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, errs := planMoves(dir, list)
+	if len(errs) != 0 {
+		t.Fatal(errs)
+	}
+	if after := listTree(t, dir); !reflect.DeepEqual(before, after) {
+		t.Errorf("planning changed the directory:\nbefore %v\nafter  %v", before, after)
+	}
+
+	got := make(map[string]string)
+	for _, m := range plan {
+		got[m.Name] = m.Folder + "/" + m.Destination
+	}
+	want := map[string]string{"a.png": "png/a_1.png", "notes": "others/notes"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("plan = %v, want %v", got, want)
+	}
+
+	var out strings.Builder
+	printPlan(&out, dir, plan)
+	for _, s := range []string{"2 file(s)", "png/", "a.png -> a_1.png", "others/", "notes"} {
+		if !strings.Contains(out.String(), s) {
+			t.Errorf("printed plan is missing %q:\n%s", s, out.String())
+		}
+	}
+}
+
+func TestPlanReservesNamesWithinPlan(t *testing.T) {
+	dir := t.TempDir()
+	// Two different source names that map to the same destination name
+	// (as happens with a.png and a.PNG on a case-sensitive filesystem).
+	reserved := map[string]bool{}
+	first, err := uniqueDestination(dir, "a.png", reserved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reserved[strings.ToLower(first)] = true
+	second, err := uniqueDestination(dir, "A.PNG", reserved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Base(first) != "a.png" || filepath.Base(second) != "A_1.PNG" {
+		t.Errorf("got %s and %s", first, second)
+	}
+}
+
+func TestExecutePlanOnlyTouchesPlannedFiles(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"keep.png", "gone.png", "swapped.png", "notes"} {
+		touch(t, filepath.Join(dir, name))
+	}
+	list, err := findFilesInDirectory(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, errs := planMoves(dir, list)
+	if len(errs) != 0 {
+		t.Fatal(errs)
+	}
+
+	// While the user looks at the plan, the directory changes:
+	touch(t, filepath.Join(dir, "new.png"))      // added
+	touch(t, filepath.Join(dir, "new-file"))     // added, no extension
+	os.Remove(filepath.Join(dir, "gone.png"))    // deleted
+	os.Remove(filepath.Join(dir, "swapped.png")) // replaced by another file
+	if err := os.WriteFile(filepath.Join(dir, "swapped.png"), []byte("different"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	touch(t, filepath.Join(dir, "png", "keep.png")) // planned name taken
+
+	moved, skipped, errs := executePlan(dir, plan)
+	if len(errs) != 0 {
+		t.Fatal(errs)
+	}
+	if want := map[string]int{"png": 1, "others": 1}; !reflect.DeepEqual(moved, want) {
+		t.Errorf("moved = %v, want %v", moved, want)
+	}
+	if len(skipped) != 2 {
+		t.Errorf("skipped = %v, want gone.png and swapped.png", skipped)
+	}
+
+	for _, p := range []string{"new.png", "new-file", "swapped.png", "png/keep.png", "png/keep_1.png", "others/notes"} {
+		if _, err := os.Stat(filepath.Join(dir, p)); err != nil {
+			t.Errorf("expected %s: %v", p, err)
+		}
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "swapped.png")); string(b) != "different" {
+		t.Errorf("the replacement swapped.png was touched: %q", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "png", "keep.png")); string(b) != "keep.png" {
+		t.Errorf("png/keep.png was overwritten: %q", b)
+	}
+}
+
+func listTree(t *testing.T, root string) []string {
+	t.Helper()
+	var paths []string
+	err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, p)
+		paths = append(paths, rel)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return paths
 }

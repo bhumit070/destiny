@@ -30,6 +30,7 @@ type options struct {
 	noFolderGroups  bool
 	showVersion     bool
 	update          bool
+	dryRun          bool
 	directory       string
 	directoryWasSet bool
 }
@@ -63,23 +64,53 @@ func main() {
 		os.Exit(1)
 	}
 
-	if !confirm(directory, opts.yes, os.Stdin, os.Stdout) {
-		fmt.Println("Aborting")
-		return
-	}
-
 	fileList, err := findFilesInDirectory(directory)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-
 	if !opts.noFolderGroups {
 		fileList = applyFolderGroups(fileList)
 	}
 
-	moved, errs := alterDirectory(directory, fileList)
+	// Decide every move up front. Only the files in this plan are touched
+	// later, however long the user takes to confirm.
+	plan, errs := planMoves(directory, fileList)
 	for _, e := range errs {
+		fmt.Fprintln(os.Stderr, "error:", e)
+	}
+
+	if len(plan) == 0 {
+		fmt.Println("No files to move")
+		if len(errs) > 0 {
+			os.Exit(1)
+		}
+		return
+	}
+
+	if opts.dryRun {
+		printPlan(os.Stdout, directory, plan)
+		fmt.Println("Dry run: nothing was changed.")
+		if len(errs) > 0 {
+			os.Exit(1)
+		}
+		return
+	}
+
+	if needsConfirmation(directory, opts.yes) {
+		printPlan(os.Stdout, directory, plan)
+		if !confirm(directory, os.Stdin, os.Stdout) {
+			fmt.Println("Aborting")
+			return
+		}
+	}
+
+	moved, skipped, execErrs := executePlan(directory, plan)
+	errs = append(errs, execErrs...)
+	for _, s := range skipped {
+		fmt.Fprintln(os.Stderr, "skipped:", s)
+	}
+	for _, e := range execErrs {
 		fmt.Fprintln(os.Stderr, "error:", e)
 	}
 
@@ -93,7 +124,7 @@ func main() {
 }
 
 // shortFlags are the single-letter flags that may be combined, e.g. -yq.
-const shortFlags = "yqvu"
+const shortFlags = "yqvun"
 
 // parseArgs parses flags and the optional directory argument. Flags may
 // appear before or after the directory, and single-letter flags may be
@@ -109,6 +140,8 @@ func parseArgs(args []string, output io.Writer) (options, error) {
 	fs.BoolVar(&opts.showVersion, "v", false, "print version and exit")
 	fs.BoolVar(&opts.update, "update", false, "update destiny to the latest release and exit")
 	fs.BoolVar(&opts.update, "u", false, "shorthand for -update")
+	fs.BoolVar(&opts.dryRun, "dry-run", false, "show which files would be moved where, without changing anything")
+	fs.BoolVar(&opts.dryRun, "n", false, "shorthand for -dry-run")
 	fs.Usage = func() {
 		fmt.Fprintln(fs.Output(), "Usage: destiny [flags] [DIRECTORY]")
 		fs.PrintDefaults()
@@ -202,15 +235,16 @@ func resolveDirectory(opts options) (string, error) {
 	return abs, nil
 }
 
-// confirm asks the user before touching the directory. The question is
-// always asked for the home directory, even with -y. An empty answer or
-// end of input means "no".
-func confirm(directory string, yes bool, in io.Reader, out io.Writer) bool {
-	if yes && !isHomeDirectory(directory) {
-		return true
-	}
+// needsConfirmation reports whether to ask before moving files: always,
+// unless -y was given, and even with -y for the home directory.
+func needsConfirmation(directory string, yes bool) bool {
+	return !yes || isHomeDirectory(directory)
+}
 
-	fmt.Fprintf(out, "Are you sure it will alter the files in %s? (y/N) ", directory)
+// confirm asks the user whether to go ahead. An empty answer or end of
+// input means "no".
+func confirm(directory string, in io.Reader, out io.Writer) bool {
+	fmt.Fprintf(out, "Move these files in %s? (y/N) ", directory)
 	answer, err := bufio.NewReader(in).ReadString('\n')
 	if err != nil && answer == "" {
 		fmt.Fprintln(out)
@@ -290,61 +324,156 @@ func applyFolderGroups(fileList DirectoryFileList) DirectoryFileList {
 	return grouped
 }
 
-// alterDirectory moves each file into its folder inside directory. It never
-// overwrites an existing file: on a name clash the file gets a numbered
-// suffix (name_1.ext, name_2.ext, ...). It returns how many files were
-// actually moved into each folder, and every error it ran into; a failure
-// for one file does not stop the others.
-func alterDirectory(directory string, fileList DirectoryFileList) (map[string]int, []error) {
-	moved := make(map[string]int)
+// plannedMove is one file move decided by a scan. info is what the file
+// looked like when it was scanned, so executePlan can tell if it has since
+// been deleted or replaced by a different file with the same name.
+type plannedMove struct {
+	Name        string // file name in the target directory
+	Folder      string // destination folder, relative, "/"-separated
+	Destination string // file name inside Folder (differs from Name on clashes)
+	info        os.FileInfo
+}
+
+// planMoves decides where every file in fileList goes, without changing
+// anything on disk. Clashes with existing files, and with other files in
+// the same plan, get a numbered suffix. Files that can't be planned (for
+// example because a regular file blocks the destination folder) are left
+// out of the plan and reported as errors.
+func planMoves(directory string, fileList DirectoryFileList) ([]plannedMove, []error) {
+	var plan []plannedMove
 	var errs []error
+	// Lower-cased so two names that differ only in case never collide on a
+	// case-insensitive filesystem.
+	reserved := make(map[string]bool)
 
 	for _, folder := range sortedKeys(fileList) {
+		names := append([]string(nil), fileList[folder]...)
+		sort.Strings(names)
 		destinationFolder := filepath.Join(directory, filepath.FromSlash(folder))
+
+		for _, name := range names {
+			source := filepath.Join(directory, name)
+			info, err := os.Lstat(source)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("reading %s: %w", source, err))
+				continue
+			}
+			destination, err := uniqueDestination(destinationFolder, name, reserved)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("planning %s: %w", source, err))
+				continue
+			}
+			reserved[strings.ToLower(destination)] = true
+			plan = append(plan, plannedMove{
+				Name:        name,
+				Folder:      folder,
+				Destination: filepath.Base(destination),
+				info:        info,
+			})
+		}
+	}
+	return plan, errs
+}
+
+// executePlan moves exactly the files in plan and nothing else: files that
+// appeared after the scan are never touched. A planned file that has since
+// been deleted, or replaced by a different file with the same name, is
+// skipped. Existing files are never overwritten: if the planned name was
+// taken in the meantime, a new numbered name is picked. A failure for one
+// file does not stop the others.
+func executePlan(directory string, plan []plannedMove) (moved map[string]int, skipped []string, errs []error) {
+	moved = make(map[string]int)
+	for _, m := range plan {
+		source := filepath.Join(directory, m.Name)
+		current, err := os.Lstat(source)
+		if errors.Is(err, os.ErrNotExist) {
+			skipped = append(skipped, m.Name+": no longer exists")
+			continue
+		} else if err != nil {
+			errs = append(errs, fmt.Errorf("reading %s: %w", source, err))
+			continue
+		}
+		if !os.SameFile(m.info, current) || !current.Mode().IsRegular() {
+			skipped = append(skipped, m.Name+": replaced by a different file since the scan")
+			continue
+		}
+
+		destinationFolder := filepath.Join(directory, filepath.FromSlash(m.Folder))
 		if err := os.MkdirAll(destinationFolder, 0o755); err != nil {
 			errs = append(errs, fmt.Errorf("creating %s: %w", destinationFolder, err))
 			continue
 		}
-
-		for _, name := range fileList[folder] {
-			source := filepath.Join(directory, name)
-			destination, err := uniqueDestination(destinationFolder, name)
+		destination := filepath.Join(destinationFolder, m.Destination)
+		if _, err := os.Lstat(destination); !errors.Is(err, os.ErrNotExist) {
+			destination, err = uniqueDestination(destinationFolder, m.Name, nil)
 			if err != nil {
 				errs = append(errs, fmt.Errorf("moving %s: %w", source, err))
 				continue
 			}
-			if err := os.Rename(source, destination); err != nil {
-				errs = append(errs, fmt.Errorf("moving %s: %w", source, err))
-				continue
-			}
-			moved[folder]++
+		}
+		if err := os.Rename(source, destination); err != nil {
+			errs = append(errs, fmt.Errorf("moving %s: %w", source, err))
+			continue
+		}
+		moved[m.Folder]++
+	}
+	return moved, skipped, errs
+}
+
+// alterDirectory plans and immediately executes the moves for fileList.
+func alterDirectory(directory string, fileList DirectoryFileList) (map[string]int, []error) {
+	plan, errs := planMoves(directory, fileList)
+	moved, _, execErrs := executePlan(directory, plan)
+	return moved, append(errs, execErrs...)
+}
+
+// printPlan lists every planned move, grouped by destination folder.
+func printPlan(out io.Writer, directory string, plan []plannedMove) {
+	fmt.Fprintf(out, "%d file(s) in %s will be moved:\n", len(plan), directory)
+	lastFolder := ""
+	for _, m := range plan {
+		if m.Folder != lastFolder {
+			fmt.Fprintf(out, "  %s/\n", m.Folder)
+			lastFolder = m.Folder
+		}
+		if m.Destination == m.Name {
+			fmt.Fprintf(out, "    %s\n", m.Name)
+		} else {
+			fmt.Fprintf(out, "    %s -> %s (name already taken)\n", m.Name, m.Destination)
 		}
 	}
-	return moved, errs
 }
 
 // maxSuffix bounds the search for a free name so a pathological folder
 // can't make us loop forever.
 const maxSuffix = 100000
 
-// uniqueDestination returns a path in folder for name that does not exist
-// yet: folder/name if free, otherwise folder/stem_N.ext.
-func uniqueDestination(folder, name string) (string, error) {
+// uniqueDestination returns a path in folder for name that neither exists
+// nor is in reserved (lower-cased paths): folder/name if free, otherwise
+// folder/stem_N.ext.
+func uniqueDestination(folder, name string, reserved map[string]bool) (string, error) {
+	free := func(candidate string) (bool, error) {
+		if reserved[strings.ToLower(candidate)] {
+			return false, nil
+		}
+		_, err := os.Lstat(candidate)
+		if errors.Is(err, os.ErrNotExist) {
+			return true, nil
+		}
+		return false, err
+	}
+
 	candidate := filepath.Join(folder, name)
-	if _, err := os.Lstat(candidate); errors.Is(err, os.ErrNotExist) {
-		return candidate, nil
-	} else if err != nil {
-		return "", err
+	if ok, err := free(candidate); ok || err != nil {
+		return candidate, err
 	}
 
 	ext := filepath.Ext(name)
 	stem := strings.TrimSuffix(name, ext)
 	for i := 1; i <= maxSuffix; i++ {
 		candidate = filepath.Join(folder, stem+"_"+strconv.Itoa(i)+ext)
-		if _, err := os.Lstat(candidate); errors.Is(err, os.ErrNotExist) {
-			return candidate, nil
-		} else if err != nil {
-			return "", err
+		if ok, err := free(candidate); ok || err != nil {
+			return candidate, err
 		}
 	}
 	return "", fmt.Errorf("no free name for %s in %s", name, folder)
