@@ -35,6 +35,14 @@ To install this cli tool run the below command in your terminal
 curl https://raw.githubusercontent.com/bhumit070/destiny/main/install.sh | bash
 ```
 
+- For **windows** users, in PowerShell
+
+```powershell
+irm https://raw.githubusercontent.com/bhumit070/destiny/main/install.ps1 | iex
+```
+
+This installs `destiny.exe` to `%LOCALAPPDATA%\Programs\destiny`, checks it against the release's SHA-256 checksums and adds that folder to your user `PATH`. Open a new terminal afterwards.
+
 ## Usage
 
 ```bash
@@ -69,7 +77,7 @@ destiny [flags] [PATH_TO_DIRECTORY]
 ```bash
 make build      # builds bin/destiny for this machine
 make test       # go vet + go test
-make build_all  # release binaries for linux and macOS
+make build_all  # release binaries for linux, macOS and windows
 ```
 
 Pushing to `main` releases a new patch version automatically (`.github/workflows/release.yml`) when the code, `go.mod`/`go.sum` or the `Makefile` changed. Put `[release:minor]` or `[release:major]` in the commit message for a bigger bump, or run the workflow by hand from the Actions tab.

@@ -97,6 +97,9 @@ func (u *updater) run(ctx context.Context) error {
 	}
 
 	assetName := fmt.Sprintf("destiny-%s-%s", u.goos, u.goarch)
+	if u.goos == "windows" {
+		assetName += ".exe"
+	}
 	binaryAsset, ok := findAsset(release, assetName)
 	if !ok {
 		return fmt.Errorf("release %s has no binary for %s/%s (%s)", latest, u.goos, u.goarch, assetName)
@@ -182,7 +185,12 @@ func (u *updater) get(ctx context.Context, url string, limit int64, accept strin
 // the current binary. On any failure the current binary is left untouched.
 func (u *updater) install(ctx context.Context, binary []byte, wantVersion string) error {
 	dir := filepath.Dir(u.executable)
-	tmp, err := os.CreateTemp(dir, ".destiny-update-*")
+	// Windows only runs files with an executable extension.
+	pattern := ".destiny-update-*"
+	if u.goos == "windows" {
+		pattern += ".exe"
+	}
+	tmp, err := os.CreateTemp(dir, pattern)
 	if err != nil {
 		if errors.Is(err, os.ErrPermission) {
 			return fmt.Errorf("no permission to write to %s; re-run with the permissions needed to replace %s", dir, u.executable)
@@ -213,10 +221,47 @@ func (u *updater) install(ctx context.Context, binary []byte, wantVersion string
 		return fmt.Errorf("the downloaded binary reports %q, expected %q", got, "destiny "+wantVersion)
 	}
 
+	if u.goos == "windows" {
+		return replaceRunningWindowsBinary(tmpPath, u.executable)
+	}
 	if err := os.Rename(tmpPath, u.executable); err != nil {
 		return fmt.Errorf("replacing %s: %w", u.executable, err)
 	}
 	return nil
+}
+
+// replaceRunningWindowsBinary installs newPath as executable. Windows won't
+// let a running .exe be overwritten or deleted, but it can be renamed, so
+// the current binary is moved aside first and removed on the next run (see
+// removeOldBinary). If the new binary can't be put in place, the old one is
+// moved back.
+func replaceRunningWindowsBinary(newPath, executable string) error {
+	old := executable + ".old"
+	_ = os.Remove(old) // left over from an earlier update
+	if err := os.Rename(executable, old); err != nil {
+		return fmt.Errorf("replacing %s: %w", executable, err)
+	}
+	if err := os.Rename(newPath, executable); err != nil {
+		if restoreErr := os.Rename(old, executable); restoreErr != nil {
+			return fmt.Errorf("replacing %s: %w (and restoring the previous binary from %s failed: %v)", executable, err, old, restoreErr)
+		}
+		return fmt.Errorf("replacing %s: %w", executable, err)
+	}
+	_ = os.Remove(old) // fails while the old binary is still running; cleaned up next run
+	return nil
+}
+
+// removeOldBinary deletes the binary a previous update on Windows moved
+// aside. It is best effort: failures are ignored.
+func removeOldBinary() {
+	if runtime.GOOS != "windows" {
+		return
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	_ = os.Remove(exe + ".old")
 }
 
 func findAsset(release githubRelease, name string) (githubAsset, bool) {

@@ -208,3 +208,42 @@ func TestUpdateServerError(t *testing.T) {
 		t.Errorf("expected a 403 error, got %v", err)
 	}
 }
+
+func TestUpdateWindowsUsesExeAssetAndMovesOldBinaryAside(t *testing.T) {
+	f := &fakeRelease{tag: "0.0.9", binary: fakeBinary("0.0.9"), assetName: "destiny-windows-testarch.exe"}
+	f.start(t)
+	u, exe := newTestUpdater(t, f, "0.0.4")
+	u.goos = "windows"
+
+	if err := u.run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, exe); got != string(f.binary) {
+		t.Errorf("binary not replaced: %q", got)
+	}
+	// On a real Windows machine the old binary is still running and stays
+	// as destiny.old until the next start; here it can be removed at once.
+	if _, err := os.Stat(exe + ".old"); !os.IsNotExist(err) {
+		t.Errorf("old binary left behind: %v", err)
+	}
+	leftovers, _ := filepath.Glob(filepath.Join(filepath.Dir(exe), ".destiny-update-*"))
+	if len(leftovers) != 0 {
+		t.Errorf("temporary files left behind: %v", leftovers)
+	}
+}
+
+func TestReplaceRunningWindowsBinaryRestoresOnFailure(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "destiny.exe")
+	if err := os.WriteFile(exe, []byte("old binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(dir, "does-not-exist.exe")
+
+	if err := replaceRunningWindowsBinary(missing, exe); err == nil {
+		t.Fatal("expected an error for a missing new binary")
+	}
+	if got := readFile(t, exe); got != "old binary" {
+		t.Errorf("previous binary not restored: %q", got)
+	}
+}
