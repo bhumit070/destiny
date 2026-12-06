@@ -29,6 +29,7 @@ type options struct {
 	quiet           bool
 	noFolderGroups  bool
 	showVersion     bool
+	update          bool
 	directory       string
 	directoryWasSet bool
 }
@@ -45,6 +46,14 @@ func main() {
 
 	if opts.showVersion {
 		fmt.Println("destiny", version)
+		return
+	}
+
+	if opts.update {
+		if err := runUpdate(os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "update failed:", err)
+			os.Exit(1)
+		}
 		return
 	}
 
@@ -84,7 +93,7 @@ func main() {
 }
 
 // shortFlags are the single-letter flags that may be combined, e.g. -yq.
-const shortFlags = "yqv"
+const shortFlags = "yqvu"
 
 // parseArgs parses flags and the optional directory argument. Flags may
 // appear before or after the directory, and single-letter flags may be
@@ -98,6 +107,8 @@ func parseArgs(args []string, output io.Writer) (options, error) {
 	fs.BoolVar(&opts.quiet, "q", false, "do not print the summary of moved files")
 	fs.BoolVar(&opts.noFolderGroups, "nfg", false, "do not group folders into categories (photos/, code/, ...)")
 	fs.BoolVar(&opts.showVersion, "v", false, "print version and exit")
+	fs.BoolVar(&opts.update, "update", false, "update destiny to the latest release and exit")
+	fs.BoolVar(&opts.update, "u", false, "shorthand for -update")
 	fs.Usage = func() {
 		fmt.Fprintln(fs.Output(), "Usage: destiny [flags] [DIRECTORY]")
 		fs.PrintDefaults()

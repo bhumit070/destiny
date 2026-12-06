@@ -71,14 +71,17 @@ jobs:
           echo "next=$next" >>"$GITHUB_OUTPUT"
 
       - name: Build binaries
-        run: make build_all VERSION=${{ steps.version.outputs.next }}
+        run: |
+          make build_all VERSION=${{ steps.version.outputs.next }}
+          # destiny -update refuses binaries that don't match these checksums.
+          (cd bin && sha256sum destiny-* > checksums.txt && cat checksums.txt)
 
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.next }}
         run: |
-          gh release create "$VERSION" bin/destiny-* \
+          gh release create "$VERSION" bin/destiny-* bin/checksums.txt \
             --target "$GITHUB_SHA" \
             --title "$VERSION" \
             --generate-notes

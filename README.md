@@ -60,6 +60,7 @@ destiny [flags] [PATH_TO_DIRECTORY]
 | -q   | Don't show how many files were moved                                                                |
 | -nfg | Don't use folder groups, e.g. put PNGs in `png/` instead of `photos/png/`                            |
 | -v   | Print the version                                                                                   |
+| -u, -update | Update destiny to the latest release. The download is checked against the release's SHA-256 checksums before it replaces the installed binary |
 
 ## Development
 

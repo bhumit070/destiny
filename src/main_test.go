@@ -25,6 +25,9 @@ func TestParseArgs(t *testing.T) {
 		{"hyphenated relative path", []string{"some-yolo-dir"}, options{directory: "some-yolo-dir", directoryWasSet: true}},
 		{"terminator", []string{"-y", "--", "-yq"}, options{yes: true, directory: "-yq", directoryWasSet: true}},
 		{"version", []string{"-v"}, options{showVersion: true}},
+		{"update", []string{"-update"}, options{update: true}},
+		{"update short", []string{"-u"}, options{update: true}},
+		{"update combined", []string{"-yu"}, options{yes: true, update: true}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -106,7 +109,9 @@ func TestFindFilesSkipsHiddenSpecialAndExcluded(t *testing.T) {
 	dir := t.TempDir()
 	touch(t, filepath.Join(dir, "a.png"))
 	touch(t, filepath.Join(dir, "b.PNG"))
+	touch(t, filepath.Join(dir, "notes"))
 	touch(t, filepath.Join(dir, "LICENSE"))
+	touch(t, filepath.Join(dir, "requirements.txt"))
 	touch(t, filepath.Join(dir, ".env"))
 	touch(t, filepath.Join(dir, ".DS_Store"))
 	touch(t, filepath.Join(dir, "package.json"))
@@ -127,7 +132,7 @@ func TestFindFilesSkipsHiddenSpecialAndExcluded(t *testing.T) {
 	}
 	want := DirectoryFileList{
 		"png":    {"a.png", "b.PNG"},
-		"others": {"LICENSE"},
+		"others": {"notes"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %v, want %v", got, want)
@@ -138,12 +143,14 @@ func TestApplyFolderGroups(t *testing.T) {
 	got := applyFolderGroups(DirectoryFileList{
 		"png":    {"a.png"},
 		"txt":    {"b.txt"},
-		"others": {"LICENSE"},
+		"xyz":    {"c.xyz"},
+		"others": {"notes"},
 	})
 	want := DirectoryFileList{
-		"photos/png": {"a.png"},
-		"txt":        {"b.txt"},
-		"others":     {"LICENSE"},
+		"photos/png":    {"a.png"},
+		"documents/txt": {"b.txt"},
+		"xyz":           {"c.xyz"},
+		"others":        {"notes"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %v, want %v", got, want)
@@ -178,12 +185,12 @@ func TestAlterDirectoryDoesNotTouchWorkingDirectory(t *testing.T) {
 	if len(entries) != 0 {
 		t.Errorf("working directory was modified: %v", entries)
 	}
-	for _, p := range []string{"photos/png/a.png", "txt/b.txt"} {
+	for _, p := range []string{"photos/png/a.png", "documents/txt/b.txt"} {
 		if _, err := os.Stat(filepath.Join(target, p)); err != nil {
 			t.Errorf("expected %s: %v", p, err)
 		}
 	}
-	if want := map[string]int{"photos/png": 1, "txt": 1}; !reflect.DeepEqual(moved, want) {
+	if want := map[string]int{"photos/png": 1, "documents/txt": 1}; !reflect.DeepEqual(moved, want) {
 		t.Errorf("moved = %v, want %v", moved, want)
 	}
 }
@@ -192,9 +199,9 @@ func TestAlterDirectoryNeverOverwrites(t *testing.T) {
 	dir := t.TempDir()
 	// Already-organised files that clash with the new ones.
 	touch(t, filepath.Join(dir, "png", "a.png"))
-	touch(t, filepath.Join(dir, "others", "LICENSE"))
+	touch(t, filepath.Join(dir, "others", "notes"))
 	// Three files that all land on png/a.png, plus one without extension.
-	for _, name := range []string{"a.png", "a.PNG", "a.Png", "LICENSE"} {
+	for _, name := range []string{"a.png", "a.PNG", "a.Png", "notes"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("new "+name), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -229,13 +236,13 @@ func TestAlterDirectoryNeverOverwrites(t *testing.T) {
 	if b, _ := os.ReadFile(filepath.Join(dir, "png", "a.png")); string(b) != "a.png" {
 		t.Errorf("png/a.png was overwritten: %q", b)
 	}
-	if b, _ := os.ReadFile(filepath.Join(dir, "others", "LICENSE")); string(b) != "LICENSE" {
-		t.Errorf("others/LICENSE was overwritten: %q", b)
+	if b, _ := os.ReadFile(filepath.Join(dir, "others", "notes")); string(b) != "notes" {
+		t.Errorf("others/notes was overwritten: %q", b)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "others", "LICENSE_1")); err != nil {
-		t.Errorf("expected others/LICENSE_1: %v", err)
+	if _, err := os.Stat(filepath.Join(dir, "others", "notes_1")); err != nil {
+		t.Errorf("expected others/notes_1: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "others", ".LICENSE")); err == nil {
+	if _, err := os.Stat(filepath.Join(dir, "others", ".notes")); err == nil {
 		t.Error("clashing file without extension became hidden")
 	}
 	pngs, _ := os.ReadDir(filepath.Join(dir, "png"))
