@@ -60,7 +60,7 @@ destiny [flags] [PATH_TO_DIRECTORY]
 | -y   | Don't ask for confirmation before proceeding (it is still asked when the directory is your home directory) |
 | -q   | Don't show how many files were moved                                                                |
 | -nfg | Don't use folder groups, e.g. put PNGs in `png/` instead of `photos/png/`                            |
-| -n, -dry-run | Show which files would be moved where, without changing anything |
+| -n, -dry-run | Show which files would be moved where, then ask whether to go ahead: `y` moves exactly those files, anything else exits without changing anything. Always asks, even with `-y` |
 | -v   | Print the version                                                                                   |
 | -u, -update | Update destiny to the latest release. The download is checked against the release's SHA-256 checksums before it replaces the installed binary |
 

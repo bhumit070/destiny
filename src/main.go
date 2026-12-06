@@ -64,10 +64,24 @@ func main() {
 		os.Exit(1)
 	}
 
+	os.Exit(organize(directory, opts, os.Stdin, os.Stdout, os.Stderr))
+}
+
+// organize scans directory, shows the plan when needed, asks for
+// confirmation when needed, and moves exactly the planned files. It returns
+// the process exit code.
+//
+// The plan is shown and the user is asked first:
+//   - with -dry-run, always (even with -y): "n" exits without changes,
+//     "y" moves the listed files;
+//   - otherwise unless -y was given (and always for the home directory).
+//
+// An empty answer or end of input means "no".
+func organize(directory string, opts options, in io.Reader, out, errOut io.Writer) int {
 	fileList, err := findFilesInDirectory(directory)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		fmt.Fprintln(errOut, err)
+		return 1
 	}
 	if !opts.noFolderGroups {
 		fileList = applyFolderGroups(fileList)
@@ -77,50 +91,45 @@ func main() {
 	// later, however long the user takes to confirm.
 	plan, errs := planMoves(directory, fileList)
 	for _, e := range errs {
-		fmt.Fprintln(os.Stderr, "error:", e)
+		fmt.Fprintln(errOut, "error:", e)
+	}
+	exitCode := func() int {
+		if len(errs) > 0 {
+			return 1
+		}
+		return 0
 	}
 
 	if len(plan) == 0 {
-		fmt.Println("No files to move")
-		if len(errs) > 0 {
-			os.Exit(1)
-		}
-		return
+		fmt.Fprintln(out, "No files to move")
+		return exitCode()
 	}
 
-	if opts.dryRun {
-		printPlan(os.Stdout, directory, plan)
-		fmt.Println("Dry run: nothing was changed.")
-		if len(errs) > 0 {
-			os.Exit(1)
-		}
-		return
-	}
-
-	if needsConfirmation(directory, opts.yes) {
-		printPlan(os.Stdout, directory, plan)
-		if !confirm(directory, os.Stdin, os.Stdout) {
-			fmt.Println("Aborting")
-			return
+	if opts.dryRun || needsConfirmation(directory, opts.yes) {
+		printPlan(out, directory, plan)
+		if !confirm(directory, in, out) {
+			if opts.dryRun {
+				fmt.Fprintln(out, "Dry run: nothing was changed.")
+			} else {
+				fmt.Fprintln(out, "Aborting")
+			}
+			return exitCode()
 		}
 	}
 
 	moved, skipped, execErrs := executePlan(directory, plan)
 	errs = append(errs, execErrs...)
 	for _, s := range skipped {
-		fmt.Fprintln(os.Stderr, "skipped:", s)
+		fmt.Fprintln(errOut, "skipped:", s)
 	}
 	for _, e := range execErrs {
-		fmt.Fprintln(os.Stderr, "error:", e)
+		fmt.Fprintln(errOut, "error:", e)
 	}
 
 	if !opts.quiet {
-		showStats(moved, os.Stdout)
+		showStats(moved, out)
 	}
-
-	if len(errs) > 0 {
-		os.Exit(1)
-	}
+	return exitCode()
 }
 
 // shortFlags are the single-letter flags that may be combined, e.g. -yq.
@@ -140,7 +149,7 @@ func parseArgs(args []string, output io.Writer) (options, error) {
 	fs.BoolVar(&opts.showVersion, "v", false, "print version and exit")
 	fs.BoolVar(&opts.update, "update", false, "update destiny to the latest release and exit")
 	fs.BoolVar(&opts.update, "u", false, "shorthand for -update")
-	fs.BoolVar(&opts.dryRun, "dry-run", false, "show which files would be moved where, without changing anything")
+	fs.BoolVar(&opts.dryRun, "dry-run", false, "show which files would be moved where, then ask whether to move them (even with -y)")
 	fs.BoolVar(&opts.dryRun, "n", false, "shorthand for -dry-run")
 	fs.Usage = func() {
 		fmt.Fprintln(fs.Output(), "Usage: destiny [flags] [DIRECTORY]")

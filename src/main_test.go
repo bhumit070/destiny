@@ -401,3 +401,57 @@ func listTree(t *testing.T, root string) []string {
 	}
 	return paths
 }
+
+func TestOrganizeConfirmationFlow(t *testing.T) {
+	tests := []struct {
+		name      string
+		opts      options
+		input     string
+		wantMoved bool
+		wantAsked bool
+		wantText  string
+	}{
+		{"dry run, answer no", options{dryRun: true}, "n\n", false, true, "Dry run: nothing was changed."},
+		{"dry run, just Enter", options{dryRun: true}, "\n", false, true, "Dry run: nothing was changed."},
+		{"dry run, no input", options{dryRun: true}, "", false, true, "Dry run: nothing was changed."},
+		{"dry run, answer yes", options{dryRun: true}, "y\n", true, true, "Moved 2 file(s)"},
+		{"dry run ignores -y", options{dryRun: true, yes: true}, "", false, true, "Dry run: nothing was changed."},
+		{"normal, answer no", options{}, "n\n", false, true, "Aborting"},
+		{"normal, answer yes", options{}, "Y\n", true, true, "Moved 2 file(s)"},
+		{"-y does not ask", options{yes: true}, "", true, false, "Moved 2 file(s)"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			touch(t, filepath.Join(dir, "a.png"))
+			touch(t, filepath.Join(dir, "notes"))
+
+			var out, errOut strings.Builder
+			code := organize(dir, tt.opts, strings.NewReader(tt.input), &out, &errOut)
+			if code != 0 {
+				t.Fatalf("exit code %d, stderr: %s", code, errOut.String())
+			}
+
+			_, statErr := os.Stat(filepath.Join(dir, "photos", "png", "a.png"))
+			if moved := statErr == nil; moved != tt.wantMoved {
+				t.Errorf("moved = %v, want %v\n%s", moved, tt.wantMoved, out.String())
+			}
+			if !tt.wantMoved {
+				if got := listTree(t, dir); len(got) != 3 { // ".", a.png, notes
+					t.Errorf("directory changed: %v", got)
+				}
+			}
+			asked := strings.Contains(out.String(), "(y/N)")
+			if asked != tt.wantAsked {
+				t.Errorf("asked = %v, want %v\n%s", asked, tt.wantAsked, out.String())
+			}
+			listed := strings.Contains(out.String(), "will be moved")
+			if listed != tt.wantAsked {
+				t.Errorf("plan listed = %v, want %v", listed, tt.wantAsked)
+			}
+			if !strings.Contains(out.String(), tt.wantText) {
+				t.Errorf("output missing %q:\n%s", tt.wantText, out.String())
+			}
+		})
+	}
+}
