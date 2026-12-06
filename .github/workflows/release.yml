@@ -1,0 +1,84 @@
+name: Release
+
+# Every push to main that changes the program cuts a new patch release
+# (0.0.3 -> 0.0.4) with binaries for linux and macOS. To bump the minor or
+# major version instead, put [release:minor] or [release:major] in the commit
+# message. Pushes that only touch docs, install.sh, etc. don't release; run
+# the workflow by hand ("Run workflow" in the Actions tab) to force one.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "go.mod"
+      - "go.sum"
+      - "Makefile"
+      - ".github/workflows/release.yml"
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Version part to bump"
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+
+permissions:
+  contents: write
+
+# Run releases one at a time so two quick pushes can't claim the same version.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Test
+        run: make test
+
+      - name: Work out the next version
+        id: version
+        env:
+          INPUT_BUMP: ${{ inputs.bump }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          latest=$(git tag -l --sort=-v:refname | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | head -n1 || true)
+          latest=${latest:-0.0.0}
+          IFS=. read -r major minor patch <<<"$latest"
+
+          bump=${INPUT_BUMP:-patch}
+          case "$COMMIT_MESSAGE" in
+            *"[release:major]"*) bump=major ;;
+            *"[release:minor]"*) bump=minor ;;
+          esac
+
+          case "$bump" in
+            major) next="$((major + 1)).0.0" ;;
+            minor) next="$major.$((minor + 1)).0" ;;
+            *)     next="$major.$minor.$((patch + 1))" ;;
+          esac
+
+          echo "Releasing $next (previous: $latest, bump: $bump)"
+          echo "next=$next" >>"$GITHUB_OUTPUT"
+
+      - name: Build binaries
+        run: make build_all VERSION=${{ steps.version.outputs.next }}
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.next }}
+        run: |
+          gh release create "$VERSION" bin/destiny-* \
+            --target "$GITHUB_SHA" \
+            --title "$VERSION" \
+            --generate-notes
