@@ -10,7 +10,9 @@
   - [Features](#features)
   - [Installation](#installation)
   - [Usage](#usage)
+    - [What gets moved](#what-gets-moved)
     - [Arguments](#arguments)
+  - [Development](#development)
   - [Contributing](#contributing)
 
 ## Introduction
@@ -36,18 +38,38 @@ curl https://raw.githubusercontent.com/bhumit070/destiny/main/install.sh | bash
 ## Usage
 
 ```bash
-destiny PATH_TO_DIRECTORY
+destiny [flags] [PATH_TO_DIRECTORY]
 ```
 
-- if no directory is passed it will use current directory
+- If no directory is passed it will use the current directory.
+- Flags can go before or after the directory. Single-letter flags can be combined (`-yq`).
+- Use `--` before a directory whose name starts with `-` (e.g. `destiny -y -- -my-dir`).
+
+### What gets moved
+
+- Only regular files directly inside the directory. Sub-directories, symlinks, hidden files (dotfiles such as `.env` or `.DS_Store`) and well-known project files (`package.json`, `go.mod`, `README.md`, ...) are left where they are.
+- Files without an extension go to `others/`.
+- Existing files are never overwritten: if the destination name is taken, the file gets a numbered suffix (`photo_1.png`, `photo_2.png`, ...).
+- If a file can't be moved, destiny reports it, carries on with the rest, and exits with status 1.
 
 ### Arguments
 
-| Flag | Description                                                                                                                                                                                    |
-| :--- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| -y   | If this flag is passed it won't ask for user confirmation before proceeding                                                                                                                    |
-| -q   | It won't show how many files moved after command is done executing                                                                                                                             |
-| -nfg | If this flag is passed the cli will not use folder groups ( default: true) ( note: this flag needs to be passed separately else it won't work example (destiny -ynfg ❌ , destiny -y -nfg ✅)) |
+| Flag | Description                                                                                         |
+| :--- | :-------------------------------------------------------------------------------------------------- |
+| -y   | Don't ask for confirmation before proceeding (it is still asked when the directory is your home directory) |
+| -q   | Don't show how many files were moved                                                                |
+| -nfg | Don't use folder groups, e.g. put PNGs in `png/` instead of `photos/png/`                            |
+| -v   | Print the version                                                                                   |
+
+## Development
+
+```bash
+make build      # builds bin/destiny for this machine
+make test       # go vet + go test
+make build_all  # release binaries for linux and macOS
+```
+
+Pushing to `main` releases a new patch version automatically (`.github/workflows/release.yml`) when the code, `go.mod`/`go.sum` or the `Makefile` changed. Put `[release:minor]` or `[release:major]` in the commit message for a bigger bump, or run the workflow by hand from the Actions tab.
 
 ## Contributing
 
