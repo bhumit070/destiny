@@ -1,7 +1,7 @@
 name: Release
 
 # Every push to main that changes the program cuts a new patch release
-# (0.0.3 -> 0.0.4) with binaries for linux and macOS. To bump the minor or
+# (0.0.3 -> 0.0.4) with binaries for linux, macOS and windows. To bump the minor or
 # major version instead, put [release:minor] or [release:major] in the commit
 # message. Pushes that only touch docs, install.sh, etc. don't release; run
 # the workflow by hand ("Run workflow" in the Actions tab) to force one.

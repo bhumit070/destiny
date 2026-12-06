@@ -36,6 +36,8 @@ type options struct {
 }
 
 func main() {
+	removeOldBinary()
+
 	opts, err := parseArgs(os.Args[1:], os.Stderr)
 	if err != nil {
 		// parseArgs has already printed the error and usage.
